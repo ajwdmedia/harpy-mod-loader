@@ -3,15 +3,19 @@ package org.agmas.harpymodloader.modded_murder;
 import dev.doctor4t.wathe.api.Role;
 import dev.doctor4t.wathe.api.WatheRoles;
 import dev.doctor4t.wathe.cca.GameWorldComponent;
-import dev.doctor4t.wathe.cca.ScoreboardRoleSelectorComponent;
+import dev.doctor4t.wathe.cca.PlayerShopComponent;
 import dev.doctor4t.wathe.cca.TrainWorldComponent;
 import dev.doctor4t.wathe.client.gui.RoleAnnouncementTexts;
+import dev.doctor4t.wathe.game.GameConstants;
 import dev.doctor4t.wathe.game.gamemode.MurderGameMode;
+import dev.doctor4t.wathe.index.WatheItems;
 import dev.doctor4t.wathe.util.AnnounceWelcomePayload;
 import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
 import net.fabricmc.loader.impl.util.log.Log;
 import net.fabricmc.loader.impl.util.log.LogCategory;
+import net.minecraft.entity.Entity;
 import net.minecraft.entity.player.PlayerEntity;
+import net.minecraft.item.ItemStack;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.MutableText;
@@ -19,13 +23,9 @@ import net.minecraft.text.Text;
 import net.minecraft.text.Texts;
 import net.minecraft.util.Formatting;
 import net.minecraft.util.Identifier;
-import net.minecraft.world.World;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.HashMap;
-import java.util.List;
-import java.util.Map;
-import java.util.UUID;
+
+import java.util.*;
+
 import org.agmas.harpymodloader.Harpymodloader;
 import org.agmas.harpymodloader.component.WorldModifierComponent;
 import org.agmas.harpymodloader.config.HarpyModLoaderConfig;
@@ -33,8 +33,6 @@ import org.agmas.harpymodloader.events.ModdedRoleAssigned;
 import org.agmas.harpymodloader.events.ModifierAssigned;
 import org.agmas.harpymodloader.events.ResetPlayerEvent;
 import org.agmas.harpymodloader.modifiers.HMLModifiers;
-import org.agmas.harpymodloader.modifiers.Modifier;
-import org.jetbrains.annotations.NotNull;
 
 public class ModdedMurderGameMode extends MurderGameMode {
 
@@ -53,9 +51,7 @@ public class ModdedMurderGameMode extends MurderGameMode {
     public void initializeGame(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
 
         Harpymodloader.refreshRoles();
-
         HarpyModLoaderConfig.HANDLER.load();
-
 
         ((TrainWorldComponent)TrainWorldComponent.KEY.get(serverWorld)).setTimeOfDay(TrainWorldComponent.TimeOfDay.NIGHT);
         gameWorldComponent.clearRoleMap();
@@ -64,12 +60,14 @@ public class ModdedMurderGameMode extends MurderGameMode {
             gameWorldComponent.addRole(player, WatheRoles.CIVILIAN);
         }
 
-        int roleCount = assignVannilaRoles(serverWorld,gameWorldComponent,players);
+        // Assign out vigilante / killers
+        int roleCount = assignTeams(serverWorld, gameWorldComponent, players);
 
-        assignCivilianReplacingRoles(roleCount,serverWorld,gameWorldComponent,players);
+        // do replacing roles
+        replaceKillerRoles(serverWorld, gameWorldComponent, players);
+        replaceCivilianRoles(serverWorld, gameWorldComponent, players);
 
-        assignKillerReplacingRoles(roleCount,serverWorld,gameWorldComponent,players);
-
+        // modifiers
         int modifierRoleCount = roleCount * HarpyModLoaderConfig.HANDLER.instance().modifierMultiplier;
         assignModifiers(modifierRoleCount, serverWorld,gameWorldComponent,players);
 
@@ -81,10 +79,9 @@ public class ModdedMurderGameMode extends MurderGameMode {
             }
         }
 
-
+        // wipe forced
         Harpymodloader.FORCED_MODDED_ROLE.clear();
         Harpymodloader.FORCED_MODDED_ROLE_FLIP.clear();
-
         Harpymodloader.FORCED_MODDED_MODIFIER.clear();
     }
 
@@ -168,189 +165,139 @@ public class ModdedMurderGameMode extends MurderGameMode {
         }
     }
 
-    public void assignCivilianReplacingRoles(int desiredRoleCount, ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
+    public void replaceCivilianRoles(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
 
-        // shuffle roles so modded roles are different every time
-        ArrayList<Role> shuffledCivillianRoles = new ArrayList<>(WatheRoles.ROLES);
-        shuffledCivillianRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || role.canUseKiller() || !role.isInnocent());
+        List<Role> chosenRoles = new ArrayList<>(WatheRoles.ROLES);
+        chosenRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || role.canUseKiller()); // remove killer mod roles
+        chosenRoles.removeIf(role -> HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())); // remove disabled roles
 
-        ArrayList<Role> shuffledNeutralRoles = new ArrayList<>(WatheRoles.ROLES);
-        shuffledNeutralRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || role.canUseKiller() || role.isInnocent());
+        List<Role> civilianRoles = chosenRoles.stream().filter(Role::isInnocent).toList();
+        List<Role> neutralRoles = chosenRoles.stream().filter(role -> !role.isInnocent()).toList();
 
-        ArrayList<ServerPlayerEntity> playersForCivillianRoles = new ArrayList<>(players);
-        playersForCivillianRoles.removeIf(player -> {
-            Role role = gameWorldComponent.getRole(player);
-            return !Harpymodloader.OVERWRITE_ROLES.contains(role) || role.canUseKiller();
-        });
+        List<ServerPlayerEntity> playersToReplaceNeutral = players.stream().filter(player -> !Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).canUseKiller()).toList();
 
-        Collections.shuffle(shuffledCivillianRoles);
-        Collections.shuffle(shuffledNeutralRoles);
+        int maxNeutralRoles = (int)Math.floor((float) players.size() / gameWorldComponent.getKillerDividend());
+        assignRoles(serverWorld, gameWorldComponent, players.size(), neutralRoles, playersToReplaceNeutral, maxNeutralRoles);
 
-        int neutralDesiredRoleCount = (int)Math.floor(((float)players.size() / gameWorldComponent.getKillerDividend()));
-        int assignedNeutralRoles = 0;
-        int neutralRoleCount = 0;
+        List<ServerPlayerEntity> playersToReplaceCivilian = playersToReplaceNeutral.stream().filter(player -> !Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).isInnocent()).toList();
+        assignRoles(serverWorld, gameWorldComponent, players.size(), civilianRoles, playersToReplaceCivilian, 9999);
 
-        for (Role role : shuffledNeutralRoles) {
-            if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) continue;
-            neutralRoleCount++;
-        }
-
-        for (Role role : shuffledNeutralRoles) {
-            if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) continue;
-            if (assignedNeutralRoles >= neutralDesiredRoleCount) continue;
-            int roleSpecificDesireCount = Math.min((int) Math.ceil((double) playersForCivillianRoles.size() / neutralRoleCount), desiredRoleCount);
-            if (Harpymodloader.ROLE_MAX.containsKey(role.identifier())) roleSpecificDesireCount = Harpymodloader.ROLE_MAX.get(role.identifier());
-
-            assignedNeutralRoles += findAndAssignPlayers(roleSpecificDesireCount, role, playersForCivillianRoles,gameWorldComponent,serverWorld);
-            playersForCivillianRoles.removeIf(player -> {
-                Role role2 = gameWorldComponent.getRole(player);
-                return !Harpymodloader.OVERWRITE_ROLES.contains(role2);
-            });
-        }
-
-        playersForCivillianRoles.removeIf(player -> {
-            Role role = gameWorldComponent.getRole(player);
-            return !role.isInnocent();
-        });
-
-        int roleCount= 0;
-        for (Role role : shuffledCivillianRoles) {
-            if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) continue;
-            roleCount++;
-        }
-
-        for (Role role : shuffledCivillianRoles) {
-            if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) continue;
-            int roleSpecificDesireCount = Math.min((int) Math.max(Math.round((double) playersForCivillianRoles.size() / roleCount),1), desiredRoleCount);
-            if (Harpymodloader.ROLE_MAX.containsKey(role.identifier())) roleSpecificDesireCount = Harpymodloader.ROLE_MAX.get(role.identifier());
-
-            findAndAssignPlayers(roleSpecificDesireCount, role, playersForCivillianRoles,gameWorldComponent,serverWorld);
-            playersForCivillianRoles.removeIf(player -> {
-                Role role2 = gameWorldComponent.getRole(player);
-                return !Harpymodloader.OVERWRITE_ROLES.contains(role2);
-            });
-        }
     }
 
+    public void replaceKillerRoles(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
 
+        List<Role> killerRoles = new ArrayList<>(WatheRoles.ROLES);
+        killerRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || !role.canUseKiller()); // remove non killer mod roles
+        killerRoles.removeIf(role -> HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())); // remove disabled roles
 
+        List<ServerPlayerEntity> killerPlayers = players.stream().filter(player -> Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).canUseKiller()).toList();
+        assignRoles(serverWorld, gameWorldComponent, players.size(), killerRoles, killerPlayers, 9999);
 
-    public void assignKillerReplacingRoles(int desiredRoleCount, ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
-
-        // shuffle roles so modded roles are different every time
-        ArrayList<Role> shuffledKillerRoles = new ArrayList<>(WatheRoles.ROLES);
-        shuffledKillerRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || !role.canUseKiller());
-
-        ArrayList<ServerPlayerEntity> playersForKillerRoles = new ArrayList<>(players);
-        playersForKillerRoles.removeIf(player -> {
-            Role role = gameWorldComponent.getRole(player);
-            return !Harpymodloader.OVERWRITE_ROLES.contains(role) || !role.canUseKiller();
-        });
-
-        Collections.shuffle(shuffledKillerRoles);
-
-        int roleCount= 0;
-        for (Role role : shuffledKillerRoles) {
-            if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) continue;
-            roleCount++;
-        }
-        for (Role role : shuffledKillerRoles) {
-            if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) continue;
-            int roleSpecificDesireCount = Math.min((int) Math.max(Math.round((double) playersForKillerRoles.size() / roleCount),1), desiredRoleCount);
-            if (Harpymodloader.ROLE_MAX.containsKey(role.identifier())) roleSpecificDesireCount = Harpymodloader.ROLE_MAX.get(role.identifier());
-
-            findAndAssignPlayers(roleSpecificDesireCount, role, playersForKillerRoles,gameWorldComponent,serverWorld);
-            playersForKillerRoles.removeIf(player -> {
-                Role role2 = gameWorldComponent.getRole(player);
-                return !Harpymodloader.OVERWRITE_ROLES.contains(role2);
-            });
-        }
     }
 
-    private static int findAndAssignPlayers(int desiredRoleCount, Role role, @NotNull List<ServerPlayerEntity> players, GameWorldComponent gameWorldComponent, World world) {
+    public void assignRoles(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, int totalPlayerCount, List<Role> roles, List<ServerPlayerEntity> players, int maxAllowedAssignments) {
+        ModdedWeights weights = ModdedWeights.KEY.get(serverWorld.getScoreboard());
 
-        ArrayList<ServerPlayerEntity> assignedPlayers = new ArrayList<>();
+        List<Role> assignedRoles = new ArrayList<>();
+        List<ServerPlayerEntity> playersToAssign = new ArrayList<>();
 
-        if (Harpymodloader.FORCED_MODDED_ROLE.containsKey(role)) {
-            for (UUID uuid : Harpymodloader.FORCED_MODDED_ROLE.get(role)) {
-                PlayerEntity player = world.getPlayerByUuid(uuid);
-                if (player instanceof ServerPlayerEntity serverPlayer) {
-                    if (players.contains(serverPlayer)) {
-                        assignedPlayers.add(serverPlayer);
-                        --desiredRoleCount;
-                        ModdedWeights.roleRounds.get(role).put(player.getUuid(), ModdedWeights.roleRounds.get(role).getOrDefault(player.getUuid(), 1) + 1);
-                    }
-                }
-            }
+        for (ServerPlayerEntity player : players) {
+            Role current = gameWorldComponent.getRole(player.getUuid());
+            if (current == null) continue;
+
+            if (Harpymodloader.VANNILA_ROLES.contains(current)) playersToAssign.add(player);
+            else assignedRoles.add(current);
         }
 
-        HashMap<ServerPlayerEntity, Float> map = new HashMap<>();
-        float total = 0.0F;
+        List<ServerPlayerEntity> rememberMe = new ArrayList<>(playersToAssign);
 
-        for(ServerPlayerEntity player : players) {
-            if (!Harpymodloader.FORCED_MODDED_ROLE_FLIP.containsKey(player.getUuid()) && Harpymodloader.OVERWRITE_ROLES.contains(gameWorldComponent.getRole(player))) {
-                float weight = (float)Math.exp((-ModdedWeights.roleRounds.get(role).getOrDefault(player.getUuid(),1) * 4));
-                if (!gameWorldComponent.areWeightsEnabled()) {
-                    weight = 1.0F;
-                }
+        int maxPerRoleType = Math.max(Math.round((float)playersToAssign.size() / roles.size()), 1);
 
-                map.put(player, weight);
-                total += weight;
-            }
-        }
+        ModdedWeightPool pool = new ModdedWeightPool();
+        while (!playersToAssign.isEmpty() && assignedRoles.size() < maxAllowedAssignments) {
+            pool.removeRolesIfMaximumReached(maxPerRoleType, assignedRoles);
 
-        for(int i = 0; i < desiredRoleCount; ++i) {
-            float random = world.getRandom().nextFloat() * total;
+            if (pool.empty()) {
+                pool.setupPool(playersToAssign.stream().map(Entity::getUuid).toList(), roles, weights);
+                pool.removeRolesIfMaximumReached(maxPerRoleType, assignedRoles);
+                if (pool.empty()) break;
+            };
 
-            for(Map.Entry<ServerPlayerEntity, Float> entry : map.entrySet()) {
-                if (!Harpymodloader.FORCED_MODDED_ROLE_FLIP.containsKey(entry.getKey().getUuid()) && Harpymodloader.OVERWRITE_ROLES.contains(gameWorldComponent.getRole(entry.getKey()))) {
-                    random -= entry.getValue();
-                    if (random <= 0.0F) {
-                        assignedPlayers.add(entry.getKey());
-                        total -= entry.getValue();
-                        map.remove(entry.getKey());
-                        ModdedWeights.roleRounds.get(role).put(entry.getKey().getUuid(), ModdedWeights.roleRounds.get(role).getOrDefault(entry.getKey().getUuid(), 1) + 1);
-                        break;
-                    }
-                }
-            }
-        }
+            ModdedWeightRandomnessEntry entry = pool.draw(serverWorld);
+            pool.wipePoolPlayer(entry.uuid);
+            playersToAssign.removeIf(it -> it.getUuid().equals(entry.uuid));
 
-        int i = 0;
-        for(ServerPlayerEntity player : assignedPlayers) {
+            PlayerEntity player = serverWorld.getPlayerByUuid(entry.uuid);
+            Role role = entry.useRole();
+            if (role == null || player == null) continue;
+            assignedRoles.add(role);
+
             gameWorldComponent.addRole(player,role);
             Log.info(LogCategory.GENERAL, player.getNameForScoreboard() + " || " + role.identifier());
-            ModdedRoleAssigned.EVENT.invoker().assignModdedRole(player,role);
-            i++;
+            ModdedRoleAssigned.EVENT.invoker().assignModdedRole(player, role);
         }
-        return i;
+
+        weights.rolesPicked(roles, rememberMe, totalPlayerCount, gameWorldComponent);
     }
 
-    public int assignVannilaRoles(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
-        ScoreboardRoleSelectorComponent roleSelector = ScoreboardRoleSelectorComponent.KEY.get(serverWorld.getScoreboard());
+    public int assignTeams(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
+        ModdedWeights weights = ModdedWeights.KEY.get(serverWorld.getScoreboard());
 
-        int killerCount = (int)Math.floor(((float)players.size() / gameWorldComponent.getKillerDividend()));
-        int vigilanteCount = (int)Math.floor(((float)players.size() / gameWorldComponent.getVigilanteDividend()));
+        int killersWanted = (int)Math.floor((float) players.size() / gameWorldComponent.getKillerDividend());
+        int vigilanteWanted = (int)Math.floor((float) players.size() / gameWorldComponent.getKillerDividend());
 
-        List<ServerPlayerEntity> playersForVigilante = new ArrayList<>(players);
-        playersForVigilante.removeIf(player -> Harpymodloader.FORCED_MODDED_ROLE_FLIP.containsKey(player.getUuid()));
+        int killersAssigned = 0;
+        int vigilanteAssigned = 0;
 
-        List<ServerPlayerEntity> playersForKiller = new ArrayList<>(players);
-        playersForKiller.removeIf(player -> {
-            if (Harpymodloader.FORCED_MODDED_ROLE_FLIP.containsKey(player.getUuid())) {
-                if (Harpymodloader.FORCED_MODDED_ROLE_FLIP.get(player.getUuid()).canUseKiller()) {
-                    roleSelector.forcedKillers.add(player.getUuid());
-                    return false;
-                } else {
-                    return true;
-                }
+        List<ServerPlayerEntity> remainingPlayers = new ArrayList<>(players);
+
+        // do ALL forced roles. forced roles should have no change to weightings
+        for (Map.Entry<UUID, Role> entry : Harpymodloader.FORCED_MODDED_ROLE_FLIP.entrySet()) {
+            PlayerEntity player = serverWorld.getPlayerByUuid(entry.getKey());
+            if (player == null) continue;
+            gameWorldComponent.addRole(player, entry.getValue());
+
+            if (entry.getValue().canUseKiller()) {
+                PlayerShopComponent.KEY.get(player).setBalance(GameConstants.MONEY_START);
+                killersAssigned ++;
+            };
+            if (entry.getValue() == WatheRoles.VIGILANTE) {
+                player.giveItemStack(new ItemStack(WatheItems.REVOLVER));
+                vigilanteAssigned ++;
             }
-            return false;
-        });
+            remainingPlayers.removeIf(it -> it.getUuid().equals(entry.getKey()));
+        }
 
+        // setup pool for picking killers and vigilante
+        ModdedWeightPool pool = new ModdedWeightPool();
+        List<Role> iOnlyCareAbout = new ArrayList<>();
+        iOnlyCareAbout.add(WatheRoles.KILLER);
+        iOnlyCareAbout.add(WatheRoles.VIGILANTE);
+        pool.setupPool(remainingPlayers.stream().map(Entity::getUuid).toList(), iOnlyCareAbout, weights);
 
-        int total = roleSelector.assignKillers(serverWorld, gameWorldComponent, playersForVigilante, killerCount);
-        roleSelector.assignVigilantes(serverWorld, gameWorldComponent, playersForKiller, vigilanteCount);
-        return total;
+        while (!pool.empty() && (vigilanteAssigned < vigilanteWanted || killersAssigned < killersWanted)) {
+            if (vigilanteAssigned >= vigilanteWanted) pool.wipePoolRole(WatheRoles.VIGILANTE);
+            if (killersAssigned >= killersWanted) pool.wipePoolRole(WatheRoles.KILLER);
+
+            ModdedWeightRandomnessEntry assignment = pool.draw(serverWorld);
+            pool.wipePoolPlayer(assignment.uuid);
+
+            Role role = assignment.useRole();
+            if (role == null) continue;
+            PlayerEntity player = serverWorld.getPlayerByUuid(assignment.uuid);
+            if (player == null) continue;
+
+            gameWorldComponent.addRole(player, role);
+
+            if (role == WatheRoles.KILLER) {
+                PlayerShopComponent.KEY.get(player).setBalance(GameConstants.MONEY_START);
+                killersAssigned ++;
+            };
+            if (role == WatheRoles.VIGILANTE) {
+                player.giveItemStack(new ItemStack(WatheItems.REVOLVER));
+                vigilanteAssigned ++;
+            }
+        }
+        return killersAssigned;
     }
 }
