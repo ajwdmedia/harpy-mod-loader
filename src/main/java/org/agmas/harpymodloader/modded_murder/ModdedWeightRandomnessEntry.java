@@ -3,6 +3,7 @@ package org.agmas.harpymodloader.modded_murder;
 import dev.doctor4t.wathe.api.Role;
 import dev.doctor4t.wathe.api.WatheRoles;
 import net.minecraft.util.Identifier;
+import org.agmas.harpymodloader.Harpymodloader;
 import org.jetbrains.annotations.Nullable;
 
 import java.util.UUID;
@@ -24,5 +25,9 @@ public class ModdedWeightRandomnessEntry {
             if (role.identifier().equals(this.role)) return role;
         }
         return null;
+    }
+
+    public int useMinimum() {
+        return Harpymodloader.ROLE_MAX.getOrDefault(this.role, 1);
     }
 }

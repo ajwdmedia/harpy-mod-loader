@@ -62,6 +62,7 @@ public class ModdedWeights implements AutoSyncedComponent {
                 else (Harpymodloader.VANNILA_ROLES.contains(role) ? vannilaWeights : moddedWeights).getOrDefault(id, new HashMap<>()).put(player.getUuid(), Math.max(weight - correct, 1f));
             }
         }
+
     }
 
     @Override

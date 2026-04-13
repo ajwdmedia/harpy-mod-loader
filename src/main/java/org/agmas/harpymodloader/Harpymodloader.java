@@ -39,6 +39,7 @@ import org.jetbrains.annotations.NotNull;
 public class Harpymodloader implements ModInitializer {
 
     public static HashMap<Identifier, Integer> ROLE_MAX = new HashMap<>();
+    public static HashMap<Identifier, Integer> ROLE_MIN = new HashMap<>();
     public static HashMap<Identifier, Integer> MODIFIER_MAX = new HashMap<>();
 
     public static HashMap<Role, List<UUID>> FORCED_MODDED_ROLE = new HashMap<>();
@@ -113,9 +114,15 @@ public class Harpymodloader implements ModInitializer {
     public static void setRoleMaximum(Identifier role, Integer max) {
         ROLE_MAX.put(role, max);
     }
-
     public static void setRoleMaximum(Role role, Integer max) {
         setRoleMaximum(role.identifier(), max);
+    }
+
+    public static void setRoleMinimum(Identifier role, Integer max) {
+        ROLE_MIN.put(role, max);
+    }
+    public static void setRoleMinimum(Role role, Integer max) {
+        setRoleMinimum(role.identifier(), max);
     }
 
     public void registerCommands() {

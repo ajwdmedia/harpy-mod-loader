@@ -67,6 +67,8 @@ public class ModdedMurderGameMode extends MurderGameMode {
         replaceKillerRoles(serverWorld, gameWorldComponent, players);
         replaceCivilianRoles(serverWorld, gameWorldComponent, players);
 
+        ModdedWeights.KEY.sync(serverWorld.getScoreboard());
+
         // modifiers
         int modifierRoleCount = roleCount * HarpyModLoaderConfig.HANDLER.instance().modifierMultiplier;
         assignModifiers(modifierRoleCount, serverWorld,gameWorldComponent,players);
@@ -168,18 +170,26 @@ public class ModdedMurderGameMode extends MurderGameMode {
     public void replaceCivilianRoles(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
 
         List<Role> chosenRoles = new ArrayList<>(WatheRoles.ROLES);
-        chosenRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || role.canUseKiller()); // remove killer mod roles
+        chosenRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || role.canUseKiller()); // vanilla roles and killer roles
         chosenRoles.removeIf(role -> HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())); // remove disabled roles
 
         List<Role> civilianRoles = chosenRoles.stream().filter(Role::isInnocent).toList();
         List<Role> neutralRoles = chosenRoles.stream().filter(role -> !role.isInnocent()).toList();
 
-        List<ServerPlayerEntity> playersToReplaceNeutral = players.stream().filter(player -> !Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).canUseKiller()).toList();
+        // REMEMBER - CIVILIANS ARE INNOCENT, NEUTRALS ARE NOT INNOCENT BUT CANNOT USE KILLER
+        List<ServerPlayerEntity> playersToReplaceNeutral = players.stream().filter(player -> Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).isInnocent()).toList();
+
+        Log.info(LogCategory.LOG, "Replacing Vanilla Roles with Neutrals (" + neutralRoles.size() + ") for: ");
+        for (ServerPlayerEntity player : playersToReplaceNeutral) Log.info(LogCategory.LOG, player.getNameForScoreboard());
 
         int maxNeutralRoles = (int)Math.floor((float) players.size() / gameWorldComponent.getKillerDividend());
         assignRoles(serverWorld, gameWorldComponent, players.size(), neutralRoles, playersToReplaceNeutral, maxNeutralRoles);
 
-        List<ServerPlayerEntity> playersToReplaceCivilian = playersToReplaceNeutral.stream().filter(player -> !Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).isInnocent()).toList();
+        List<ServerPlayerEntity> playersToReplaceCivilian = playersToReplaceNeutral.stream().filter(player -> Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).isInnocent()).toList();
+
+        Log.info(LogCategory.LOG, "Replacing Vanilla Roles with Civilian (" + neutralRoles.size() + ") for: ");
+        for (ServerPlayerEntity player : playersToReplaceCivilian) Log.info(LogCategory.LOG, player.getNameForScoreboard());
+
         assignRoles(serverWorld, gameWorldComponent, players.size(), civilianRoles, playersToReplaceCivilian, 9999);
 
     }
@@ -187,10 +197,13 @@ public class ModdedMurderGameMode extends MurderGameMode {
     public void replaceKillerRoles(ServerWorld serverWorld, GameWorldComponent gameWorldComponent, List<ServerPlayerEntity> players) {
 
         List<Role> killerRoles = new ArrayList<>(WatheRoles.ROLES);
-        killerRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || !role.canUseKiller()); // remove non killer mod roles
+        killerRoles.removeIf(role -> Harpymodloader.VANNILA_ROLES.contains(role) || !role.canUseKiller()); // remove vanilla roles and non-killer roles
         killerRoles.removeIf(role -> HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())); // remove disabled roles
 
+        // find players with killer roles
         List<ServerPlayerEntity> killerPlayers = players.stream().filter(player -> Objects.requireNonNull(gameWorldComponent.getRole(player.getUuid())).canUseKiller()).toList();
+        Log.info(LogCategory.LOG, "Replacing Vanilla Killer Roles for: ");
+        for (ServerPlayerEntity player : killerPlayers) Log.info(LogCategory.LOG, player.getNameForScoreboard());
         assignRoles(serverWorld, gameWorldComponent, players.size(), killerRoles, killerPlayers, 9999);
 
     }
@@ -216,25 +229,43 @@ public class ModdedMurderGameMode extends MurderGameMode {
         ModdedWeightPool pool = new ModdedWeightPool();
         while (!playersToAssign.isEmpty() && assignedRoles.size() < maxAllowedAssignments) {
             pool.removeRolesIfMaximumReached(maxPerRoleType, assignedRoles);
+            pool.removeRolesIfMinimumImpossible(maxAllowedAssignments - assignedRoles.size(), roles);
 
             if (pool.empty()) {
                 pool.setupPool(playersToAssign.stream().map(Entity::getUuid).toList(), roles, weights);
                 pool.removeRolesIfMaximumReached(maxPerRoleType, assignedRoles);
+                pool.removeRolesIfMinimumImpossible(maxAllowedAssignments - assignedRoles.size(), roles);
                 if (pool.empty()) break;
-            };
+            }
 
             ModdedWeightRandomnessEntry entry = pool.draw(serverWorld);
+            assert entry != null;
+            Role role = entry.useRole();
+            if (role == null) continue;;
             pool.wipePoolPlayer(entry.uuid);
             playersToAssign.removeIf(it -> it.getUuid().equals(entry.uuid));
 
             PlayerEntity player = serverWorld.getPlayerByUuid(entry.uuid);
-            Role role = entry.useRole();
-            if (role == null || player == null) continue;
+            if (player == null) continue;
             assignedRoles.add(role);
-
             gameWorldComponent.addRole(player,role);
-            Log.info(LogCategory.GENERAL, player.getNameForScoreboard() + " || " + role.identifier());
             ModdedRoleAssigned.EVENT.invoker().assignModdedRole(player, role);
+            Log.info(LogCategory.GENERAL, player.getNameForScoreboard() + " || " + role.identifier());
+
+            // this code should ensure the minimum is hit if possible (stupid express has initiate role, and injected mixin clashes with new logic)
+            int currentCount = assignedRoles.stream().filter(item -> item.identifier().equals(role.identifier())).toList().size();
+            for (int i = currentCount; i < entry.useMinimum(); i ++) {
+                ModdedWeightRandomnessEntry followup = pool.drawWithRole(role, serverWorld);
+                pool.wipePoolPlayer(followup.uuid);
+                playersToAssign.removeIf(it -> it.getUuid().equals(followup.uuid));
+
+                PlayerEntity followupPlayer = serverWorld.getPlayerByUuid(entry.uuid);
+                if (followupPlayer == null) continue;
+                assignedRoles.add(role);
+                gameWorldComponent.addRole(followupPlayer,role);
+                ModdedRoleAssigned.EVENT.invoker().assignModdedRole(followupPlayer, role);
+                Log.info(LogCategory.GENERAL, followupPlayer.getNameForScoreboard() + " || " + role.identifier());
+            }
         }
 
         weights.rolesPicked(roles, rememberMe, totalPlayerCount, gameWorldComponent);
@@ -260,7 +291,7 @@ public class ModdedMurderGameMode extends MurderGameMode {
             if (entry.getValue().canUseKiller()) {
                 PlayerShopComponent.KEY.get(player).setBalance(GameConstants.MONEY_START);
                 killersAssigned ++;
-            };
+            }
             if (entry.getValue() == WatheRoles.VIGILANTE) {
                 player.giveItemStack(new ItemStack(WatheItems.REVOLVER));
                 vigilanteAssigned ++;
@@ -275,11 +306,24 @@ public class ModdedMurderGameMode extends MurderGameMode {
         iOnlyCareAbout.add(WatheRoles.VIGILANTE);
         pool.setupPool(remainingPlayers.stream().map(Entity::getUuid).toList(), iOnlyCareAbout, weights);
 
-        while (!pool.empty() && (vigilanteAssigned < vigilanteWanted || killersAssigned < killersWanted)) {
+        while (!pool.empty()) {
             if (vigilanteAssigned >= vigilanteWanted) pool.wipePoolRole(WatheRoles.VIGILANTE);
             if (killersAssigned >= killersWanted) pool.wipePoolRole(WatheRoles.KILLER);
+            // we have everything we need
+            if (vigilanteAssigned >= vigilanteWanted && killersAssigned >= killersWanted) break;
 
+            if (pool.empty()) {
+                Log.info(LogCategory.LOG, "Pool was empty when assigning teams (this makes no sense)");
+                Log.info(LogCategory.LOG, "Players: ");
+                for (ServerPlayerEntity player : remainingPlayers) {
+                    Log.info(LogCategory.LOG, player.getNameForScoreboard());
+                }
+            }
             ModdedWeightRandomnessEntry assignment = pool.draw(serverWorld);
+            if (assignment == null) {
+                Log.info(LogCategory.LOG, "team assignment is null when pool is not empty? this makes even less sense");
+                break;
+            }
             pool.wipePoolPlayer(assignment.uuid);
 
             Role role = assignment.useRole();

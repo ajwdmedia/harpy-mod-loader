@@ -50,6 +50,7 @@ public class CheckModdedWeightsMixin {
                 if (Harpymodloader.SPECIAL_ROLES.contains(role)) continue;
                 if (HarpyModLoaderConfig.HANDLER.instance().disabled.contains(role.identifier().toString())) {
                     text.append(Text.literal("\n  ").append(role.identifier()+"").withColor(role.color()).append(Text.literal(" [disabled] ").withColor(0xff0000)));
+                    continue;
                 }
                 ModdedWeightRandomnessEntry entry = weights.getWeight(player.getUuid(), role);
                 double roleWeight = entry.weight;
